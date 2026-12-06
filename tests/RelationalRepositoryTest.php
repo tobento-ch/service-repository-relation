@@ -28,6 +28,7 @@ use Tobento\Service\Repository\Relation\RelationalRepository;
 use Tobento\Service\Repository\Relation\RelationEntityFactory;
 use Tobento\Service\Repository\Relation\RelationInterface;
 use Tobento\Service\Repository\Relation\RelationStorageRepository;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\Storage\Column;
 use Tobento\Service\Repository\Storage\StorageRepository;
 use Tobento\Service\Storage\InMemoryStorage;
@@ -260,6 +261,30 @@ class RelationalRepositoryTest extends TestCase
 
         $this->assertSame([1, 3, 4], $this->ids($articles->findAll(relatedWhere: ['author' => ['country_id' => 5]])));
         $this->assertSame([2], $this->ids($articles->findAll(relatedWhere: ['author' => ['name' => 'Mia']])));
+    }
+
+    public function testFindAllWithMappedRelationsMatchesOnlyTheEntitiesOfTheMappedRepositories(): void
+    {
+        $articleRepository = $this->createArticleRepository(storage: $this->createStorage());
+
+        $articles = new RelationalRepository(
+            repository: $articleRepository->withRelations(
+                relations: $articleRepository->relations()->withMappedRepositories(
+                    fn (ReadRepositoryInterface $repository) => new WhereRepository(repository: $repository, where: ['id' => 1]),
+                ),
+            ),
+        );
+
+        // only the author John, without Lea (3) of the same country:
+        $this->assertSame([1, 3], $this->ids(entities: $articles->findAll(relatedWhere: ['author' => ['country_id' => 5]])));
+
+        // only the tag php:
+        $this->assertSame([1, 2, 3, 5], $this->ids(entities: $articles->findAll(relatedWhere: ['tags' => ['slug' => 'php']])));
+        $this->assertSame([], $this->ids(entities: $articles->findAll(relatedWhere: ['tags' => ['slug' => 'cms']])));
+
+        // only the comment 1, without the comment Great (3) of the article 4:
+        $this->assertSame([1], $this->ids(entities: $articles->findAll(relatedWhere: ['comments' => ['text' => 'Nice']])));
+        $this->assertSame([], $this->ids(entities: $articles->findAll(relatedWhere: ['comments' => ['text' => 'Great']])));
     }
 
     public function testFindAllByOneToManyAppliesTheRelationWhere(): void
