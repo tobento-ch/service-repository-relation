@@ -13,8 +13,10 @@ declare(strict_types=1);
 
 namespace Tobento\Service\Repository\Relation;
 
+use Closure;
 use Countable;
 use IteratorAggregate;
+use Tobento\Service\Repository\ReadRepositoryInterface;
 use Tobento\Service\Repository\Relation\Exception\RelationNotFoundException;
 
 /**
@@ -32,6 +34,15 @@ interface RelationsInterface extends IteratorAggregate, Countable
      * @return static
      */
     public function withAdded(RelationInterface ...$relations): static;
+
+    /**
+     * Returns a new instance with the related repositories of all relations mapped by the given mapper,
+     * e.g. wrapped in a repository limiting the related entities.
+     *
+     * @param Closure(ReadRepositoryInterface): ReadRepositoryInterface $mapper
+     * @return static
+     */
+    public function withMappedRepositories(Closure $mapper): static;
     
     /**
      * Returns true if a relation with the given name exists, otherwise false.
