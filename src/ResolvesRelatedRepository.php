@@ -34,6 +34,32 @@ trait ResolvesRelatedRepository
     abstract public function name(): string;
 
     /**
+     * Returns a new instance with the related repository mapped by the given mapper,
+     * e.g. wrapped in a repository limiting the related entities.
+     *
+     * The mapper is applied when the related repository is resolved, and the instance stays unchanged.
+     * Without related repository, an unchanged new instance is returned.
+     *
+     * @param Closure(ReadRepositoryInterface): ReadRepositoryInterface $mapper
+     * @return static
+     */
+    public function withMappedRepository(Closure $mapper): static
+    {
+        $new = clone $this;
+
+        if (is_null($this->repository)) {
+            return $new;
+        }
+
+        $relation = $this;
+
+        // resolved on first use, the returned repository is checked by resolveRepository():
+        $new->repository = static fn (): mixed => $mapper($relation->requireRepository());
+
+        return $new;
+    }
+
+    /**
      * Returns the related repository or null if none, resolving a closure on first use.
      *
      * @return null|ReadRepositoryInterface
