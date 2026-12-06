@@ -14,6 +14,8 @@ declare(strict_types=1);
 namespace Tobento\Service\Repository\Relation;
 
 use ArrayIterator;
+use Closure;
+use Tobento\Service\Repository\ReadRepositoryInterface;
 use Tobento\Service\Repository\Relation\Exception\RelationNotFoundException;
 use Traversable;
 
@@ -53,6 +55,24 @@ class Relations implements RelationsInterface
 
         foreach($relations as $relation) {
             $new->relations[$relation->name()] = $relation;
+        }
+
+        return $new;
+    }
+
+    /**
+     * Returns a new instance with the related repositories of all relations mapped by the given mapper,
+     * e.g. wrapped in a repository limiting the related entities.
+     *
+     * @param Closure(ReadRepositoryInterface): ReadRepositoryInterface $mapper
+     * @return static
+     */
+    public function withMappedRepositories(Closure $mapper): static
+    {
+        $new = clone $this;
+
+        foreach($this->all() as $name => $relation) {
+            $new->relations[$name] = $relation->withMappedRepository($mapper);
         }
 
         return $new;
