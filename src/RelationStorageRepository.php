@@ -69,6 +69,23 @@ abstract class RelationStorageRepository extends StorageRepository implements Re
     }
 
     /**
+     * Returns a new instance with the given relations, e.g. with mapped related repositories.
+     * The instance stays unchanged. The relations to resolve must exist in the given relations.
+     *
+     * @param RelationsInterface $relations
+     * @return static
+     * @throws RelationNotFoundException If a relation to resolve does not exist in the given relations.
+     */
+    public function withRelations(RelationsInterface $relations): static
+    {
+        $new = clone $this;
+        $new->relations = $new->assignStorageToRelations($relations);
+        $new->checkRelationNames($new->resolvedRelations());
+        $new->passRelationsToEntityFactory();
+        return $new;
+    }
+
+    /**
      * Returns a new instance resolving exactly the relations of the given names.
      * Without names, no relations are resolved.
      *
