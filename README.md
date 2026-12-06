@@ -13,6 +13,7 @@ Explicit relations between [storage repositories](https://github.com/tobento-ch/
         - [Create Relation Storage Repository](#create-relation-storage-repository)
         - [Relations Aware Repositories](#relations-aware-repositories)
         - [Resolving Relations](#resolving-relations)
+        - [Mapping Related Repositories](#mapping-related-repositories)
         - [Deleting With Relations](#deleting-with-relations)
         - [Repositories Not Extending It](#repositories-not-extending-it)
     - [Relation Entity Factory](#relation-entity-factory)
@@ -250,7 +251,7 @@ if ($repository instanceof RelationsAwareInterface) {
 $entities = $repository->findAll();
 ```
 
-The interface provides ```relations()```, ```withResolvedRelations()```, ```withAllResolvedRelations()```, ```withoutResolvedRelations()``` and ```resolvedRelations()```.
+The interface provides ```relations()```, ```withRelations()```, ```withResolvedRelations()```, ```withAllResolvedRelations()```, ```withoutResolvedRelations()``` and ```resolvedRelations()```.
 
 For relation names from configuration or stored settings, resolve only the existing ones, as unknown names throw a ```RelationNotFoundException```:
 
@@ -292,6 +293,98 @@ Each relation loads its related entities for all found entities at once, e.g. ``
 
 Unknown names throw a ```RelationNotFoundException```, e.g. ```withResolvedRelations('autor')```.
 
+### Mapping Related Repositories
+
+```withMappedRepositories()``` maps the related repositories of all relations, e.g. to load only the published related entities. ```withRelations()``` returns a new repository using them, so resolving, loading later and the [Relational Repository](#relational-repository) use the mapped repositories:
+
+```php
+use Tobento\Service\Repository\ReadRepositoryInterface;
+
+class PublishedRepository implements ReadRepositoryInterface
+{
+    public function __construct(
+        protected ReadRepositoryInterface $repository,
+    ) {}
+
+    public function findById(int|string $id): null|object
+    {
+        return $this->repository->findOne(where: $this->where(where: ['id' => $id]));
+    }
+
+    public function findByIds(int|string ...$ids): iterable
+    {
+        return $this->repository->findAll(where: $this->where(where: ['id' => ['in' => $ids]]));
+    }
+
+    public function findOne(array $where = []): null|object
+    {
+        return $this->repository->findOne(where: $this->where(where: $where));
+    }
+
+    public function findAll(array $where = [], array $orderBy = [], null|int|array $limit = null): iterable
+    {
+        return $this->repository->findAll(where: $this->where(where: $where), orderBy: $orderBy, limit: $limit);
+    }
+
+    public function findColumn(string $column, null|string $key = null, array $where = [], array $orderBy = [], null|int|array $limit = null): array
+    {
+        return $this->repository->findColumn(column: $column, key: $key, where: $this->where(where: $where), orderBy: $orderBy, limit: $limit);
+    }
+
+    public function count(array $where = []): int
+    {
+        return $this->repository->count(where: $this->where(where: $where));
+    }
+
+    protected function where(array $where): array
+    {
+        $where[] = ['status' => 'published'];
+        return $where;
+    }
+}
+
+$publishedRelations = $articleRepository->relations()->withMappedRepositories(
+    mapper: function (ReadRepositoryInterface $repository) use ($authorRepository, $tagRepository): ReadRepositoryInterface {
+        // only the authors and the tags have a status:
+        if ($repository === $authorRepository || $repository === $tagRepository) {
+            return new PublishedRepository(repository: $repository);
+        }
+
+        // all others stay unchanged:
+        return $repository;
+    },
+);
+
+$articles = $articleRepository->withRelations(relations: $publishedRelations)->withResolvedRelations('author', 'tags')->findAll();
+// the author is null and the tags are without the not published ones
+
+$author = $publishedRelations->getManyToOne(name: 'author')->findRelatedForItem(item: $article);
+// null if the author is not published
+```
+
+- The mapper is one for all relations, called once per related repository with the repository of the relation. So it decides per repository, e.g. by the repository itself as above. ```ManyToOneByType``` calls it once per type.
+- The mapper is called when a related repository is first used.
+- The original repository and relations stay unchanged, e.g. for editing in a backend.
+- ```ManyToMany``` limits the ids returned by ```findRelatedIdsForOwner()``` and ```findRelatedIdsGroupedByOwner()``` too. ```updateRelatedForOwner()``` still uses all stored ids.
+- The relations to resolve must exist in the given relations. Otherwise ```withRelations()``` throws a ```RelationNotFoundException```.
+
+To map a single relation, use ```withMappedRepository()``` of the relation and replace it by ```withAdded()```:
+
+```php
+use Tobento\Service\Repository\ReadRepositoryInterface;
+
+$relations = $articleRepository->relations();
+
+$publishedRelations = $relations->withAdded(
+    $relations->getManyToOne(name: 'author')->withMappedRepository(
+        mapper: fn (ReadRepositoryInterface $repository): ReadRepositoryInterface => new PublishedRepository(repository: $repository),
+    ),
+);
+
+$articles = $articleRepository->withRelations(relations: $publishedRelations)->withResolvedRelations('author', 'tags')->findAll();
+// only the author is limited, the tags are all loaded
+```
+
 ### Deleting With Relations
 
 ```deleteById()``` and ```delete()``` delete the relation data of the deleted entities too, e.g. the pivot rows of the ```ManyToMany``` relations:
@@ -320,7 +413,7 @@ class ArticleRepository extends OwnBaseRepository implements RelationsAwareInter
     // in the constructor: set the relations by $this->processRelations($relations),
     // pass the storage to the relations having none and the relations to the entity factory.
 
-    // implement withResolvedRelations(), withAllResolvedRelations(),
+    // implement withRelations(), withResolvedRelations(), withAllResolvedRelations(),
     // withoutResolvedRelations() and resolvedRelations().
 
     // override deleteById() and delete() to delete the relation data.
@@ -346,7 +439,7 @@ class ArticleEntityFactory extends RelationEntityFactory
 $entityFactory = new ArticleEntityFactory(resolveRelations: ['author']);
 ```
 
-Factories not able to extend it may use the ```HasEntityFactoryRelations``` trait and implement the ```RelationsAwareEntityFactoryInterface``` and the ```RelationsAwareInterface```, calling ```resolveRelationsForItems()``` and ```resolveRelationsForItem()``` in their create methods.
+Factories not able to extend it may use the ```HasEntityFactoryRelations``` trait and implement the ```RelationsAwareEntityFactoryInterface``` and the ```RelationsAwareInterface```, calling ```resolveRelationsForItems()``` and ```resolveRelationsForItem()``` in their create methods. The trait provides ```withRelations()``` too.
 
 The ```RelationEntityResolver::class``` resolves relations for storage items without a factory, e.g. ```new RelationEntityResolver($repository->relations()->only('author'))->resolveForItems($items)```.
 
@@ -355,6 +448,7 @@ The ```RelationEntityResolver::class``` resolves relations for storage items wit
 The ```Relations::class``` is the collection of the relations of a repository:
 
 ```php
+use Tobento\Service\Repository\ReadRepositoryInterface;
 use Tobento\Service\Repository\Relation\ManyToOne;
 use Tobento\Service\Repository\Relation\RelationInterface;
 use Tobento\Service\Repository\Relation\Relations;
@@ -365,6 +459,11 @@ $relations = new Relations(
 
 // a new instance, a relation with the same name replaces the existing one:
 $relations = $relations->withAdded($tagsRelation);
+
+// a new instance, the related repositories of all relations mapped by one mapper:
+$relations = $relations->withMappedRepositories(
+    mapper: fn (ReadRepositoryInterface $repository): ReadRepositoryInterface => new PublishedRepository(repository: $repository),
+);
 
 var_dump($relations->has('author'));
 // bool(true)
@@ -383,6 +482,8 @@ $relations = $relations->filter(fn (RelationInterface $relation): bool => $relat
 
 $all = $relations->all(); // ['author' => ManyToOne]
 ```
+
+The [PublishedRepository](#mapping-related-repositories) limits the related entities to the published ones.
 
 An unknown name or a wrong type throws a ```RelationNotFoundException```, e.g. "Relation [author] must be a ...\ManyToMany, ...\ManyToOne given".
 
@@ -1370,6 +1471,7 @@ A type removed from the configuration does not break anything, its comments reso
 Implement the ```RelationInterface``` for a relation only accessible by the relations, and the ```ResolvableRelationInterface``` for a relation being resolvable:
 
 ```php
+use Closure;
 use Tobento\Service\Iterable\Iter;
 use Tobento\Service\Repository\Relation\ResolvableRelationInterface;
 
@@ -1383,6 +1485,12 @@ class InitialRelation implements ResolvableRelationInterface
     public function name(): string
     {
         return $this->name;
+    }
+
+    public function withMappedRepository(Closure $mapper): static
+    {
+        // no related repository:
+        return clone $this;
     }
 
     public function resolveForItems(iterable $items): array
@@ -1404,6 +1512,8 @@ $articles = $articleRepository->withResolvedRelations('initial')->findAll();
 ```
 
 Load the related data for all items at once in ```resolveForItems()```, not per item, to avoid N+1 queries. Implement the ```StorageAwareRelationInterface``` to get the repository storage, and the ```DeletesWithOwnerInterface``` to delete data with the owner.
+
+Each relation implements ```withMappedRepository()```, mapping its related repositories, or returning a clone if it has none. So the relation is limited too by [Mapping Related Repositories](#mapping-related-repositories).
 
 ## Relational Repository
 
@@ -1434,6 +1544,7 @@ $where = $articles->buildWhere(where: [...], relatedWhere: [...]);
 
 - The ```relatedWhere``` is keyed by the relation names of the repository, all conditions must match.
 - Per relation, the related ids are found by the related repository, so its where handling applies (e.g. translated columns). Then the entities are found by one query of the repository, so sorting, limit and count apply to the whole result.
+- With [mapped related repositories](#mapping-related-repositories), only the related entities found by the mapped repositories match.
 - A pivot table in the same storage as the repository is queried by a subquery. Otherwise, e.g. separate JSON storages or another database, the owner ids are passed as list.
 - Supported relations: ```ManyToMany```, ```ManyToManyInverse```, ```ManyToOne``` and ```OneToMany```.
 - Like unknown columns of the storage, unknown relation names, values not being an array and not supported relations are ignored, so the related where may come from user input, e.g. a list filter.
