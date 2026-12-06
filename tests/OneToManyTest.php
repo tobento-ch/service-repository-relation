@@ -23,6 +23,7 @@ use Tobento\Service\Repository\Relation\RelationInterface;
 use Tobento\Service\Repository\Relation\RelationStorageRepository;
 use Tobento\Service\Repository\Relation\ResolvableRelationInterface;
 use Tobento\Service\Repository\Relation\StorageAwareRelationInterface;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\Storage\Column;
 use Tobento\Service\Repository\Storage\EntityFactory;
 use Tobento\Service\Repository\Storage\StorageRepository;
@@ -193,6 +194,71 @@ class OneToManyTest extends TestCase
     public function testRepositoryMethodThrowsInvalidArgumentExceptionIfClosureReturnsNoRepository(): void
     {
         $relation = new OneToMany(name: 'articles', foreignKey: 'author_id', repository: fn () => 'foo');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The repository closure of the relation [articles] must return a');
+
+        $relation->repository();
+    }
+
+    public function testWithMappedRepositoryMethodReturnsNewInstance(): void
+    {
+        $articleRepository = $this->createArticleRepository(storage: $this->createStorage());
+        $relation = new OneToMany(name: 'articles', foreignKey: 'author_id', repository: $articleRepository);
+        $whereRepository = new WhereRepository(repository: $articleRepository, where: ['status' => 'published']);
+
+        $newRelation = $relation->withMappedRepository(fn (ReadRepositoryInterface $repository) => $whereRepository);
+
+        $this->assertNotSame($relation, $newRelation);
+        $this->assertSame($articleRepository, $relation->repository());
+        $this->assertSame($whereRepository, $newRelation->repository());
+    }
+
+    public function testWithMappedRepositoryMethodPassesTheRepositoryToTheMapperOnFirstUse(): void
+    {
+        $articleRepository = $this->createArticleRepository(storage: $this->createStorage());
+        $passedRepositories = [];
+
+        $relation = new OneToMany(name: 'articles', foreignKey: 'author_id', repository: fn () => $articleRepository)
+            ->withMappedRepository(function (ReadRepositoryInterface $repository) use (&$passedRepositories): ReadRepositoryInterface {
+                $passedRepositories[] = $repository;
+                return $repository;
+            });
+
+        // not called before the repository is needed:
+        $this->assertSame([], $passedRepositories);
+
+        $relation->repository();
+        $relation->repository();
+
+        $this->assertSame([$articleRepository], $passedRepositories);
+    }
+
+    public function testWithMappedRepositoryMethodLimitsTheRelatedEntities(): void
+    {
+        $relation = $this->createRelation(storage: $this->createStorage())
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+                repository: $repository,
+                where: ['status' => 'published'],
+            ));
+
+        // without the draft:
+        $this->assertSame(['Again', 'Hello'], $this->titles(entities: $relation->findRelatedForOwner(ownerId: 1)));
+        $this->assertSame(
+            [1 => ['Again', 'Hello'], 2 => ['World']],
+            $this->groupedTitles(grouped: $relation->findRelatedGroupedByOwner(ownerIds: [1, 2, 3])),
+        );
+
+        $items = $relation->resolveForItems(items: [['id' => 1], ['id' => 3]]);
+
+        $this->assertSame(['Again', 'Hello'], $this->titles(entities: $items[0]['articles']));
+        $this->assertSame([], $items[1]['articles']);
+    }
+
+    public function testWithMappedRepositoryMethodThrowsInvalidArgumentExceptionIfMapperReturnsNoRepository(): void
+    {
+        $relation = $this->createRelation(storage: $this->createStorage())
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => 'foo');
 
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The repository closure of the relation [articles] must return a');
