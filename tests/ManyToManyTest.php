@@ -22,6 +22,7 @@ use Tobento\Service\Repository\Relation\ManyToMany;
 use Tobento\Service\Repository\Relation\RelationInterface;
 use Tobento\Service\Repository\Relation\ResolvableRelationInterface;
 use Tobento\Service\Repository\Relation\StorageAwareRelationInterface;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\Storage\Column;
 use Tobento\Service\Repository\Storage\StorageRepository;
 use Tobento\Service\Storage\InMemoryStorage;
@@ -169,6 +170,150 @@ class ManyToManyTest extends TestCase
         $this->assertSame($tagRepository, $relation->repository());
         $this->assertSame($tagRepository, $relation->repository());
         $this->assertSame(1, $calls);
+    }
+
+    public function testWithMappedRepositoryMethodReturnsNewInstance(): void
+    {
+        $storage = $this->createStorage();
+        $tagRepository = $this->createTagRepository(storage: $storage);
+        $relation = $this->createRelation(storage: $storage, repository: $tagRepository);
+        $whereRepository = new WhereRepository(repository: $tagRepository, where: ['name' => ['in' => ['php', 'cms']]]);
+
+        $newRelation = $relation->withMappedRepository(fn (ReadRepositoryInterface $repository) => $whereRepository);
+
+        $this->assertNotSame($relation, $newRelation);
+        $this->assertSame($tagRepository, $relation->repository());
+        $this->assertSame($whereRepository, $newRelation->repository());
+    }
+
+    public function testWithMappedRepositoryMethodWithoutRepositoryChangesNothing(): void
+    {
+        $relation = $this->createRelation(storage: $this->createStorage());
+        $relation->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 3]);
+        $calls = 0;
+
+        $newRelation = $relation->withMappedRepository(function (ReadRepositoryInterface $repository) use (&$calls): ReadRepositoryInterface {
+            $calls++;
+            return $repository;
+        });
+
+        $this->assertNotSame($relation, $newRelation);
+        $this->assertNull($newRelation->repository());
+        $this->assertSame([1, 3], $newRelation->findRelatedIdsForOwner(ownerId: 1));
+        $this->assertSame([1 => [1, 3]], $newRelation->findRelatedIdsGroupedByOwner(ownerIds: [1]));
+        $this->assertSame(0, $calls);
+    }
+
+    public function testWithMappedRepositoryMethodPassesTheRepositoryToTheMapperOnFirstUse(): void
+    {
+        $tagRepository = $this->createTagRepository(storage: $this->createStorage());
+        $passedRepositories = [];
+
+        $relation = new ManyToMany(name: 'tags', table: 'resource_relations', repository: fn () => $tagRepository)
+            ->withMappedRepository(function (ReadRepositoryInterface $repository) use (&$passedRepositories): ReadRepositoryInterface {
+                $passedRepositories[] = $repository;
+                return $repository;
+            });
+
+        // not called before the repository is needed:
+        $this->assertSame([], $passedRepositories);
+
+        $relation->repository();
+        $relation->repository();
+
+        $this->assertSame([$tagRepository], $passedRepositories);
+    }
+
+    public function testWithMappedRepositoryMethodLimitsTheRelatedEntities(): void
+    {
+        $storage = $this->createStorage();
+        $relation = $this->createRelation(storage: $storage, repository: $this->createTagRepository(storage: $storage))
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+                repository: $repository,
+                where: ['name' => ['in' => ['php', 'cms']]],
+            ));
+
+        $relation->updateRelatedForOwner(ownerId: 1, relatedIds: [3, 2, 1]);
+        $relation->updateRelatedForOwner(ownerId: 2, relatedIds: [3]);
+
+        // without the js tag:
+        $this->assertSame(['cms', 'php'], $this->names(entities: $relation->findRelatedForOwner(ownerId: 1)));
+        $this->assertSame([], $relation->findRelatedForOwner(ownerId: 2));
+
+        $grouped = $relation->findRelatedGroupedByOwner(ownerIds: [1, 2]);
+
+        $this->assertSame([1], array_keys($grouped));
+        $this->assertSame(['cms', 'php'], $this->names(entities: $grouped[1]));
+
+        $items = $relation->resolveForItems(items: [['id' => 1], ['id' => 2]]);
+
+        $this->assertSame(['cms', 'php'], $this->names(entities: $items[0]['tags']));
+        $this->assertSame([], $items[1]['tags']);
+    }
+
+    public function testWithMappedRepositoryMethodLimitsTheRelatedIds(): void
+    {
+        $storage = $this->createStorage();
+        $relation = $this->createRelation(storage: $storage, repository: $this->createTagRepository(storage: $storage))
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+                repository: $repository,
+                where: ['name' => ['in' => ['php', 'cms']]],
+            ));
+
+        // tag 9 does not exist:
+        $relation->updateRelatedForOwner(ownerId: 1, relatedIds: [3, 2, 9, 1]);
+        $relation->updateRelatedForOwner(ownerId: 2, relatedIds: [3]);
+
+        // without the js tag, in the order of the pivot rows:
+        $this->assertSame([2, 1], $relation->findRelatedIdsForOwner(ownerId: 1));
+        $this->assertSame([], $relation->findRelatedIdsForOwner(ownerId: 2));
+
+        // owners without found related ids are not included:
+        $this->assertSame([1 => [2, 1]], $relation->findRelatedIdsGroupedByOwner(ownerIds: [1, 2, 3]));
+        $this->assertSame([], $relation->findRelatedIdsGroupedByOwner(ownerIds: [2, 3]));
+    }
+
+    public function testWithMappedRepositoryMethodLoadsTheEntitiesWithoutLimitingTheIds(): void
+    {
+        $storage = $this->createStorage();
+        $whereRepository = new WhereRepository(
+            repository: $this->createTagRepository(storage: $storage),
+            where: ['name' => ['in' => ['php', 'cms']]],
+        );
+
+        $relation = $this->createRelation(storage: $storage, repository: $this->createTagRepository(storage: $storage))
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => $whereRepository);
+
+        $relation->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 3]);
+        $relation->findRelatedForOwner(ownerId: 1);
+        $relation->findRelatedGroupedByOwner(ownerIds: [1]);
+        $relation->resolveForItems(items: [['id' => 1]]);
+
+        // the entities are limited by the repository, so no query limits the ids:
+        $this->assertSame(['findByIds', 'findByIds', 'findByIds'], $whereRepository->calls);
+    }
+
+    public function testWithMappedRepositoryMethodUpdatesWithAllExistingIds(): void
+    {
+        $storage = $this->createStorage();
+        $relation = $this->createRelation(storage: $storage, repository: $this->createTagRepository(storage: $storage));
+        $relation->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 3]);
+
+        $mappedRelation = $relation->withMappedRepository(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+            repository: $repository,
+            where: ['name' => ['in' => ['php', 'cms']]],
+        ));
+
+        // the js tag (3) is not found by the mapped repository, but removed:
+        $mappedRelation->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 2]);
+
+        $this->assertSame([1, 2], $relation->findRelatedIdsForOwner(ownerId: 1));
+
+        // and added once:
+        $mappedRelation->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 2, 3]);
+        $mappedRelation->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 2, 3]);
+
+        $this->assertSame([1, 2, 3], $relation->findRelatedIdsForOwner(ownerId: 1));
     }
 
     public function testWriteUpdateRelatedForOwnerMethod(): void
