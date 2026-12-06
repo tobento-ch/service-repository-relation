@@ -182,6 +182,28 @@ class ManyToOneByType implements ResolvableRelationInterface
     }
 
     /**
+     * Returns a new instance with the related repository of each type mapped by the given mapper,
+     * e.g. wrapped in a repository limiting the related entities.
+     *
+     * The mapper is applied when the repository of a type is resolved, and the instance stays unchanged.
+     *
+     * @param Closure(ReadRepositoryInterface): ReadRepositoryInterface $mapper
+     * @return static
+     */
+    public function withMappedRepository(Closure $mapper): static
+    {
+        $relation = $this;
+        $new = clone $this;
+
+        foreach($this->types() as $type) {
+            // resolved on first use, the returned repository is checked by repository():
+            $new->repositories[$type] = static fn (): mixed => $mapper($relation->repository($type));
+        }
+
+        return $new;
+    }
+
+    /**
      * Returns the related entity of the given owner item or null if none or the type is unknown.
      *
      * @param array|object $item The owner item holding the type and the foreign key, e.g. a storage item (array),
