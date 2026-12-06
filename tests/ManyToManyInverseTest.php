@@ -21,6 +21,7 @@ use Tobento\Service\Repository\Relation\ManyToManyInverse;
 use Tobento\Service\Repository\Relation\RelationInterface;
 use Tobento\Service\Repository\Relation\ResolvableRelationInterface;
 use Tobento\Service\Repository\Relation\StorageAwareRelationInterface;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\Storage\Column;
 use Tobento\Service\Repository\Storage\StorageRepository;
 use Tobento\Service\Storage\InMemoryStorage;
@@ -164,6 +165,28 @@ class ManyToManyInverseTest extends TestCase
         $this->assertSame(['Hello', 'World'], $this->titles($items[0]['articles']));
         $this->assertSame(['Hello'], $this->titles($items[1]['articles']));
         $this->assertSame([], $items[2]['articles']);
+    }
+
+    public function testWithMappedRepositoryMethodLimitsTheEntitiesAndIds(): void
+    {
+        $storage = $this->createStorage();
+        $tags = $this->createTags(storage: $storage);
+        $tags->updateRelatedForOwner(ownerId: 1, relatedIds: [1, 2]);
+        $tags->updateRelatedForOwner(ownerId: 2, relatedIds: [1]);
+
+        $articles = $this->createArticles(storage: $storage, repository: $this->createArticleRepository(storage: $storage))
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+                repository: $repository,
+                where: ['title' => 'World'],
+            ));
+
+        // the articles of the tag 1, without Hello:
+        $this->assertSame(['World'], $this->titles(entities: $articles->findRelatedForOwner(ownerId: 1)));
+        $this->assertSame([2], $articles->findRelatedIdsForOwner(ownerId: 1));
+        $this->assertSame([1 => [2]], $articles->findRelatedIdsGroupedByOwner(ownerIds: [1, 2]));
+
+        // the tags having the article 1, the owners are not limited:
+        $this->assertSame([1, 2], $articles->findOwnerIdsForRelated(relatedId: 1));
     }
 
     public function testWriteFromThisSide(): void
