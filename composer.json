@@ -1,6 +1,6 @@
 {
     "name": "tobento/service-repository-relation",
-    "version": "2.0",
+    "version": "2.0.1",
     "type": "library",
     "description": "Relations between storage repositories such as many to one, one to many and many to many.",
     "keywords": [
