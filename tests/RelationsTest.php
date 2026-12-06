@@ -16,6 +16,9 @@ namespace Tobento\Service\Repository\Relation\Test;
 use Countable;
 use IteratorAggregate;
 use PHPUnit\Framework\TestCase;
+use SplObjectStorage;
+use Tobento\Service\Repository\NullRepository;
+use Tobento\Service\Repository\ReadRepositoryInterface;
 use Tobento\Service\Repository\Relation\Exception\RelationNotFoundException;
 use Tobento\Service\Repository\Relation\ManyToMany;
 use Tobento\Service\Repository\Relation\ManyToManyInverse;
@@ -74,6 +77,51 @@ class RelationsTest extends TestCase
         $this->assertSame(['author'], array_keys($relations->all()));
         $this->assertSame(['author' => $author, 'tags' => $tags], $newRelations->all());
         $this->assertSame('author_id', $relations->getManyToOne('author')->foreignKey());
+    }
+
+    public function testWithMappedRepositoriesMethodMapsTheRepositoriesOfAllRelations(): void
+    {
+        $authorRepository = new NullRepository();
+        $tagRepository = new NullRepository();
+        $pageRepository = new NullRepository();
+        $mappedRepositories = new SplObjectStorage();
+
+        $relations = new Relations(
+            new ManyToOne(name: 'author', foreignKey: 'author_id', repository: $authorRepository),
+            new ManyToMany(name: 'tags', table: 'resource_relations', repository: $tagRepository),
+            new ManyToMany(name: 'categories', table: 'resource_relations'),
+            new ManyToOneByType(name: 'owner', typeColumn: 'owner_type', foreignKey: 'owner_id', repositories: ['pages' => $pageRepository]),
+        );
+
+        $newRelations = $relations->withMappedRepositories(function (ReadRepositoryInterface $repository) use ($mappedRepositories): ReadRepositoryInterface {
+            $mappedRepository = new NullRepository();
+            $mappedRepositories[$repository] = $mappedRepository;
+            return $mappedRepository;
+        });
+
+        // a new instance, the relations are replaced by their mapped ones:
+        $this->assertNotSame($relations, $newRelations);
+        $this->assertSame(['author', 'tags', 'categories', 'owner'], array_keys($newRelations->all()));
+        $this->assertSame($authorRepository, $relations->getManyToOne(name: 'author')->repository());
+
+        // the mapper is called on first use, so the repositories are resolved first:
+        $mappedAuthorRepository = $newRelations->getManyToOne(name: 'author')->repository();
+        $mappedTagRepository = $newRelations->getManyToMany(name: 'tags')->repository();
+        $mappedPageRepository = $newRelations->getManyToOneByType(name: 'owner')->repository(type: 'pages');
+
+        $this->assertSame($mappedRepositories[$authorRepository], $mappedAuthorRepository);
+        $this->assertSame($mappedRepositories[$tagRepository], $mappedTagRepository);
+        $this->assertSame($mappedRepositories[$pageRepository], $mappedPageRepository);
+        $this->assertNull($newRelations->getManyToMany(name: 'categories')->repository());
+    }
+
+    public function testWithMappedRepositoriesMethodWithoutRelations(): void
+    {
+        $relations = new Relations();
+        $newRelations = $relations->withMappedRepositories(fn (ReadRepositoryInterface $repository) => $repository);
+
+        $this->assertNotSame($relations, $newRelations);
+        $this->assertSame([], $newRelations->all());
     }
 
     public function testHasMethod(): void
