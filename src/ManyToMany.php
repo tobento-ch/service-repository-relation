@@ -33,6 +33,11 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     use LoadsRelatedEntities;
 
     /**
+     * @var bool True if the related ids are limited to the ids found by the related repository.
+     */
+    protected bool $limitsRelatedIds = false;
+
+    /**
      * Create a new ManyToMany.
      *
      * @param string $name The relation name, e.g. 'tags'.
@@ -234,6 +239,35 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     }
 
     /**
+     * Returns a new instance with the related repository mapped by the given mapper,
+     * e.g. wrapped in a repository limiting the related entities.
+     *
+     * The mapper is applied when the related repository is resolved, and the instance stays unchanged.
+     * The related ids returned by findRelatedIdsForOwner() and findRelatedIdsGroupedByOwner()
+     * are limited to the ids found by the mapped repository too.
+     * Without related repository, an unchanged new instance is returned.
+     *
+     * @param Closure(ReadRepositoryInterface): ReadRepositoryInterface $mapper
+     * @return static
+     */
+    public function withMappedRepository(Closure $mapper): static
+    {
+        $new = clone $this;
+
+        if (is_null($this->repository)) {
+            return $new;
+        }
+
+        $relation = $this;
+
+        // resolved on first use, the returned repository is checked by resolveRepository():
+        $new->repository = static fn (): mixed => $mapper($relation->requireRepository());
+        $new->limitsRelatedIds = true;
+
+        return $new;
+    }
+
+    /**
      * Returns the related entities of the given owner, in the order of the found ids.
      * Ids without entity are skipped.
      *
@@ -244,7 +278,8 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     public function findRelatedForOwner(int|string $ownerId): array
     {
         try {
-            $relatedIds = $this->findRelatedIdsForOwner(ownerId: $ownerId);
+            // the entities are limited by the repository, so the ids are not limited here:
+            $relatedIds = $this->queryRelatedIdsForOwner(ownerId: $ownerId);
             $entities = $this->loadRelatedByIds(ids: $relatedIds);
 
             return $this->pickEntities(ids: $relatedIds, entities: $entities);
@@ -264,7 +299,8 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     public function findRelatedGroupedByOwner(array $ownerIds): array
     {
         try {
-            $groupedIds = $this->findRelatedIdsGroupedByOwner(ownerIds: $ownerIds);
+            // the entities are limited by the repository, so the ids are not limited here:
+            $groupedIds = $this->queryRelatedIdsGroupedByOwner(ownerIds: $ownerIds);
 
             if (empty($groupedIds)) {
                 return [];
@@ -338,6 +374,8 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     /**
      * Returns the related ids of the given owner.
      *
+     * With a mapped repository, only the ids of the related entities found by the repository are returned.
+     *
      * @param int|string $ownerId
      * @return array<int, int|string> e.g. [1, 3]
      * @throws RelationException If reading the pivot rows fails, e.g. a database error or a misconfigured relation.
@@ -345,12 +383,15 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     public function findRelatedIdsForOwner(int|string $ownerId): array
     {
         try {
-            $ids = $this->query()
-                ->where($this->ownerIdColumn, '=', $ownerId)
-                ->column($this->relatedIdColumn)
-                ->all();
+            $ids = $this->queryRelatedIdsForOwner(ownerId: $ownerId);
 
-            return $this->filterIds($ids);
+            if (! $this->limitsRelatedIds) {
+                return $ids;
+            }
+
+            $foundIds = $this->findRepositoryIds(ids: $ids);
+
+            return array_values(array_filter($ids, fn (int|string $id): bool => isset($foundIds[$id])));
         } catch (Exception $e) {
             throw RelationException::wrap($this->name(), $e);
         }
@@ -359,6 +400,8 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     /**
      * Returns the related ids grouped by the given owners. Owners without related ids are not included.
      *
+     * With a mapped repository, only the ids of the related entities found by the repository are returned.
+     *
      * @param array<array-key, int|string> $ownerIds
      * @return array<int|string, array<int, int|string>> e.g. [5 => [1, 3], 6 => [2]]
      * @throws RelationException If reading the pivot rows fails, e.g. a database error or a misconfigured relation.
@@ -366,29 +409,24 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     public function findRelatedIdsGroupedByOwner(array $ownerIds): array
     {
         try {
-            $grouped = [];
+            $grouped = $this->queryRelatedIdsGroupedByOwner(ownerIds: $ownerIds);
 
-            foreach($this->chunkIds($ownerIds) as $chunk) {
-                // only the needed columns, so a covering index can be used:
-                $rows = $this->query()
-                    ->select($this->ownerIdColumn, $this->relatedIdColumn)
-                    ->whereIn($this->ownerIdColumn, $chunk)
-                    ->get();
+            if (! $this->limitsRelatedIds || empty($grouped)) {
+                return $grouped;
+            }
 
-                foreach($rows as $row) {
-                    $ownerId = $row[$this->ownerIdColumn] ?? null;
-                    $relatedId = $row[$this->relatedIdColumn] ?? null;
+            $foundIds = $this->findRepositoryIds(ids: array_merge(...array_values($grouped)));
+            $limited = [];
 
-                    if (
-                        (is_int($ownerId) || is_string($ownerId))
-                        && (is_int($relatedId) || is_string($relatedId))
-                    ) {
-                        $grouped[$ownerId][$relatedId] = $relatedId;
-                    }
+            foreach($grouped as $ownerId => $relatedIds) {
+                $relatedIds = array_values(array_filter($relatedIds, fn (int|string $id): bool => isset($foundIds[$id])));
+
+                if (!empty($relatedIds)) {
+                    $limited[$ownerId] = $relatedIds;
                 }
             }
 
-            return array_map(array_values(...), $grouped);
+            return $limited;
         } catch (Exception $e) {
             throw RelationException::wrap($this->name(), $e);
         }
@@ -457,7 +495,8 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
     {
         try {
             $relatedIds = $this->filterIds($relatedIds);
-            $existingIds = $this->findRelatedIdsForOwner(ownerId: $ownerId);
+            // all existing ids, also of related entities not found by a mapped repository:
+            $existingIds = $this->queryRelatedIdsForOwner(ownerId: $ownerId);
 
             $deleteIds = array_values(array_diff($existingIds, $relatedIds));
             $insertIds = array_values(array_diff($relatedIds, $existingIds));
@@ -550,6 +589,84 @@ class ManyToMany implements StorageAwareRelationInterface, DeletesWithOwnerInter
         } catch (Exception $e) {
             throw RelationException::wrap($this->name(), $e);
         }
+    }
+
+    /**
+     * Returns the related ids of the given owner, read from the pivot table.
+     *
+     * @param int|string $ownerId
+     * @return array<int, int|string>
+     */
+    protected function queryRelatedIdsForOwner(int|string $ownerId): array
+    {
+        $ids = $this->query()
+            ->where($this->ownerIdColumn, '=', $ownerId)
+            ->column($this->relatedIdColumn)
+            ->all();
+
+        return $this->filterIds($ids);
+    }
+
+    /**
+     * Returns the related ids grouped by the given owners, read from the pivot table.
+     * Owners without related ids are not included.
+     *
+     * @param array<array-key, int|string> $ownerIds
+     * @return array<int|string, array<int, int|string>>
+     */
+    protected function queryRelatedIdsGroupedByOwner(array $ownerIds): array
+    {
+        $grouped = [];
+
+        foreach($this->chunkIds($ownerIds) as $chunk) {
+            // only the needed columns, so a covering index can be used:
+            $rows = $this->query()
+                ->select($this->ownerIdColumn, $this->relatedIdColumn)
+                ->whereIn($this->ownerIdColumn, $chunk)
+                ->get();
+
+            foreach($rows as $row) {
+                $ownerId = $row[$this->ownerIdColumn] ?? null;
+                $relatedId = $row[$this->relatedIdColumn] ?? null;
+
+                if (
+                    (is_int($ownerId) || is_string($ownerId))
+                    && (is_int($relatedId) || is_string($relatedId))
+                ) {
+                    $grouped[$ownerId][$relatedId] = $relatedId;
+                }
+            }
+        }
+
+        return array_map(array_values(...), $grouped);
+    }
+
+    /**
+     * Returns the given ids found by the related repository, keyed by id.
+     *
+     * @param array<array-key, int|string> $ids
+     * @return array<int|string, int|string>
+     */
+    protected function findRepositoryIds(array $ids): array
+    {
+        $repository = $this->requireRepository();
+        $foundIds = [];
+
+        foreach($this->chunkIds($ids) as $chunk) {
+            // only the related key is read:
+            $values = $repository->findColumn(
+                column: $this->relatedKey,
+                where: [$this->relatedKey => ['in' => $chunk]],
+            );
+
+            foreach($values as $value) {
+                if (is_int($value) || is_string($value)) {
+                    $foundIds[$value] = $value;
+                }
+            }
+        }
+
+        return $foundIds;
     }
 
     /**
