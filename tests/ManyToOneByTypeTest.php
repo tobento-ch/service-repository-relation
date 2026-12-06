@@ -24,6 +24,7 @@ use Tobento\Service\Repository\Relation\RelationInterface;
 use Tobento\Service\Repository\Relation\RelationStorageRepository;
 use Tobento\Service\Repository\Relation\ResolvableRelationInterface;
 use Tobento\Service\Repository\Relation\StorageAwareRelationInterface;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\Storage\Column;
 use Tobento\Service\Repository\Storage\EntityFactory;
 use Tobento\Service\Repository\Storage\StorageRepository;
@@ -247,6 +248,87 @@ class ManyToOneByTypeTest extends TestCase
         $this->expectExceptionMessage('The repository closure of the type [articles] of the relation [commentable] must return a');
 
         $relation->repository('articles');
+    }
+
+    public function testWithMappedRepositoryMethodReturnsNewInstance(): void
+    {
+        $storage = $this->createStorage();
+        $articleRepository = $this->createTitleRepository(storage: $storage, table: 'articles');
+
+        $relation = new ManyToOneByType(
+            name: 'commentable',
+            typeColumn: 'commentable_type',
+            foreignKey: 'commentable_id',
+            repositories: ['articles' => $articleRepository],
+        );
+
+        $whereRepository = new WhereRepository(repository: $articleRepository, where: ['title' => 'Article Two']);
+        $newRelation = $relation->withMappedRepository(fn (ReadRepositoryInterface $repository) => $whereRepository);
+
+        $this->assertNotSame($relation, $newRelation);
+        $this->assertSame($articleRepository, $relation->repository(type: 'articles'));
+        $this->assertSame($whereRepository, $newRelation->repository(type: 'articles'));
+        $this->assertSame(['articles'], $newRelation->types());
+    }
+
+    public function testWithMappedRepositoryMethodPassesTheRepositoryOfEachTypeToTheMapperOnFirstUse(): void
+    {
+        $storage = $this->createStorage();
+        $articleRepository = $this->createTitleRepository(storage: $storage, table: 'articles');
+        $pageRepository = $this->createTitleRepository(storage: $storage, table: 'pages');
+        $passedRepositories = [];
+
+        $relation = new ManyToOneByType(
+            name: 'commentable',
+            typeColumn: 'commentable_type',
+            foreignKey: 'commentable_id',
+            repositories: ['articles' => $articleRepository, 'pages' => fn () => $pageRepository],
+        )->withMappedRepository(function (ReadRepositoryInterface $repository) use (&$passedRepositories): ReadRepositoryInterface {
+            $passedRepositories[] = $repository;
+            return $repository;
+        });
+
+        // not called before a repository is needed:
+        $this->assertSame([], $passedRepositories);
+
+        $relation->repository(type: 'pages');
+        $relation->repository(type: 'pages');
+        $relation->repository(type: 'articles');
+
+        $this->assertSame([$pageRepository, $articleRepository], $passedRepositories);
+    }
+
+    public function testWithMappedRepositoryMethodLimitsTheRelatedEntities(): void
+    {
+        $relation = $this->createRelation(storage: $this->createStorage())
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+                repository: $repository,
+                where: ['title' => ['in' => ['Article Two', 'Page One']]],
+            ));
+
+        $this->assertNull($relation->findRelatedForItem(item: ['commentable_type' => 'articles', 'commentable_id' => 1]));
+        $this->assertSame('Article Two', $relation->findRelatedForItem(item: ['commentable_type' => 'articles', 'commentable_id' => 2])['title']);
+        $this->assertSame('Page One', $relation->findRelatedForItem(item: ['commentable_type' => 'pages', 'commentable_id' => 1])['title']);
+        $this->assertSame([2], $this->sortedKeys(array: $relation->findByIds(type: 'articles', ids: [1, 2])));
+
+        $items = $relation->resolveForItems(items: [
+            ['id' => 1, 'commentable_type' => 'articles', 'commentable_id' => 1],
+            ['id' => 2, 'commentable_type' => 'pages', 'commentable_id' => 1],
+        ]);
+
+        $this->assertNull($items[0]['commentable']);
+        $this->assertSame('Page One', $items[1]['commentable']['title']);
+    }
+
+    public function testWithMappedRepositoryMethodThrowsInvalidArgumentExceptionIfMapperReturnsNoRepository(): void
+    {
+        $relation = $this->createRelation(storage: $this->createStorage())
+            ->withMappedRepository(fn (ReadRepositoryInterface $repository) => 'foo');
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The repository closure of the type [articles] of the relation [commentable] must return a');
+
+        $relation->repository(type: 'articles');
     }
 
     public function testReadResolving(): void
