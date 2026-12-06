@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Tobento\Service\Repository\Relation\Test;
 
+use Closure;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Tobento\Service\Repository\Relation\Exception\RelationException;
@@ -216,6 +217,11 @@ class RelationEntityResolverTest extends TestCase
             {
                 return 'notes';
             }
+
+            public function withMappedRepository(Closure $mapper): static
+            {
+                return clone $this;
+            }
         };
 
         $items = new Items([['id' => 1, 'author_id' => 1]]);
@@ -235,6 +241,11 @@ class RelationEntityResolverTest extends TestCase
             public function name(): string
             {
                 return 'slug';
+            }
+
+            public function withMappedRepository(Closure $mapper): static
+            {
+                return clone $this;
             }
 
             public function resolveForItems(iterable $items): array
@@ -284,6 +295,11 @@ class RelationEntityResolverTest extends TestCase
             public function name(): string
             {
                 return 'notes';
+            }
+
+            public function withMappedRepository(Closure $mapper): static
+            {
+                return clone $this;
             }
 
             public function resolveForItems(iterable $items): array
