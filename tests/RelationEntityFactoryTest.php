@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace Tobento\Service\Repository\Relation\Test;
 
 use PHPUnit\Framework\TestCase;
+use Tobento\Service\Repository\ReadRepositoryInterface;
 use Tobento\Service\Repository\Relation\Exception\InvalidArgumentException;
 use Tobento\Service\Repository\Relation\Exception\RelationException;
 use Tobento\Service\Repository\Relation\Exception\RelationNotFoundException;
@@ -25,6 +26,7 @@ use Tobento\Service\Repository\Relation\Relations;
 use Tobento\Service\Repository\Relation\RelationsAwareEntityFactoryInterface;
 use Tobento\Service\Repository\Relation\RelationsAwareInterface;
 use Tobento\Service\Repository\Relation\RelationStorageRepository;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\Storage\Column;
 use Tobento\Service\Repository\Storage\EntityFactory;
 use Tobento\Service\Repository\Storage\StorageEntityFactoryInterface;
@@ -151,6 +153,30 @@ class RelationEntityFactoryTest extends TestCase
         $factory->setRelations($relations);
 
         $this->assertSame($relations, $factory->relations());
+    }
+
+    public function testWithRelationsMethodReturnsNewInstance(): void
+    {
+        $storage = $this->createStorage();
+        $relations = $this->createRelations(storage: $storage);
+        $factory = new RelationEntityFactory(resolveRelations: ['author']);
+        $factory->setRelations(relations: $relations);
+
+        $newRelations = $relations->withMappedRepositories(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+            repository: $repository,
+            where: ['name' => 'John'],
+        ));
+
+        $newFactory = $factory->withRelations(relations: $newRelations);
+
+        $this->assertNotSame($factory, $newFactory);
+        $this->assertSame($relations, $factory->relations());
+        $this->assertSame($newRelations, $newFactory->relations());
+
+        // the relations to resolve are kept, and resolved with the given relations:
+        $this->assertSame(['author'], $newFactory->resolvedRelations());
+        $this->assertSame(['Hello: John', 'World: none', 'Again: John'], $this->titlesWithAuthor(articles: $newFactory->createEntitiesFromStorageItems(items: $this->createArticleItems())));
+        $this->assertSame(['Hello: John', 'World: Mia', 'Again: John'], $this->titlesWithAuthor(articles: $factory->createEntitiesFromStorageItems(items: $this->createArticleItems())));
     }
 
     public function testRepositoryPassesItsRelations(): void
