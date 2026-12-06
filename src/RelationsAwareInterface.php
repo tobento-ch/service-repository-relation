@@ -28,6 +28,15 @@ interface RelationsAwareInterface
     public function relations(): RelationsInterface;
 
     /**
+     * Returns a new instance with the given relations, e.g. with mapped related repositories.
+     * The instance stays unchanged. The relations to resolve must exist in the given relations.
+     *
+     * @param RelationsInterface $relations
+     * @return static
+     */
+    public function withRelations(RelationsInterface $relations): static;
+
+    /**
      * Returns a new instance resolving exactly the relations of the given names.
      * Without names, no relations are resolved.
      *
