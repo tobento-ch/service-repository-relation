@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Tobento\Service\Repository\Relation\Test;
 
+use Closure;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Tobento\Service\Repository\ReadRepositoryInterface;
@@ -28,6 +29,7 @@ use Tobento\Service\Repository\Relation\Relations;
 use Tobento\Service\Repository\Relation\RelationsAwareInterface;
 use Tobento\Service\Repository\Relation\RelationsInterface;
 use Tobento\Service\Repository\Relation\RelationStorageRepository;
+use Tobento\Service\Repository\Relation\Test\Mock\WhereRepository;
 use Tobento\Service\Repository\RepositoryDeleteException;
 use Tobento\Service\Repository\RepositoryInterface;
 use Tobento\Service\Repository\Storage\Column;
@@ -148,6 +150,11 @@ class RelationStorageRepositoryTest extends TestCase
             public function name(): string
             {
                 return 'notes';
+            }
+
+            public function withMappedRepository(Closure $mapper): static
+            {
+                return clone $this;
             }
 
             public function deleteForOwners(array $ownerIds): void
@@ -365,6 +372,67 @@ class RelationStorageRepositoryTest extends TestCase
         $this->assertSame('Mia', $articleRepository->withResolvedRelations('author')->findById(2)['author']['name']);
     }
 
+    public function testWithRelationsMethodReturnsNewInstance(): void
+    {
+        $repository = $this->createArticleRepository(storage: $this->createStorage());
+        $relations = $repository->relations();
+        $newRelations = $relations->only('author');
+
+        $newRepository = $repository->withRelations(relations: $newRelations);
+
+        $this->assertNotSame($repository, $newRepository);
+        $this->assertSame($relations, $repository->relations());
+        $this->assertSame($relations, $repository->entityFactory()->relations());
+        $this->assertSame(['author'], array_keys($newRepository->relations()->all()));
+        $this->assertSame($newRepository->relations(), $newRepository->entityFactory()->relations());
+    }
+
+    public function testWithRelationsMethodResolvesWithTheGivenRelations(): void
+    {
+        $repository = $this->createArticleRepository(storage: $this->createStorage())->withResolvedRelations('author', 'tags');
+
+        $newRepository = $repository->withRelations(
+            relations: $repository->relations()->withMappedRepositories(fn (ReadRepositoryInterface $repository) => new WhereRepository(
+                repository: $repository,
+                where: ['id' => ['in' => [1]]],
+            )),
+        );
+
+        // the relations to resolve are kept:
+        $this->assertSame(['author', 'tags'], $newRepository->resolvedRelations());
+
+        // only the author John and the tag php:
+        $this->assertSame(['John', null, 'John'], array_map(fn (object $article) => $article['author']['name'] ?? null, array_values($this->toArray(entities: $newRepository->findAll()))));
+        $this->assertSame(['php'], $this->values(entities: $newRepository->findById(id: 1)['tags'], key: 'slug'));
+        $this->assertSame([], $newRepository->findById(id: 2)['tags']);
+
+        // the repository is unchanged:
+        $this->assertSame('Mia', $repository->findById(id: 2)['author']['name']);
+        $this->assertSame(['php', 'cms'], $this->values(entities: $repository->findById(id: 1)['tags'], key: 'slug'));
+    }
+
+    public function testWithRelationsMethodAssignsTheStorageToRelationsWithoutStorage(): void
+    {
+        $storage = $this->createStorage();
+        $repository = $this->createArticleRepository(storage: $storage);
+
+        $newRepository = $repository->withRelations(
+            relations: new Relations(new ManyToMany(name: 'categories', table: 'resource_relations')),
+        );
+
+        $this->assertSame($storage, $newRepository->relations()->getManyToMany(name: 'categories')->storage());
+    }
+
+    public function testWithRelationsMethodThrowsRelationNotFoundExceptionIfRelationToResolveIsMissing(): void
+    {
+        $repository = $this->createArticleRepository(storage: $this->createStorage())->withResolvedRelations('author', 'tags');
+
+        $this->expectException(RelationNotFoundException::class);
+        $this->expectExceptionMessage('Relation [tags] not found');
+
+        $repository->withRelations(relations: $repository->relations()->only('author'));
+    }
+
     public function testWithResolvedRelationsMethod(): void
     {
         $repository = $this->createArticleRepository($this->createStorage());
@@ -553,6 +621,11 @@ class RelationStorageRepositoryTest extends TestCase
             public function name(): string
             {
                 return 'notes';
+            }
+
+            public function withMappedRepository(Closure $mapper): static
+            {
+                return clone $this;
             }
 
             public function deleteForOwners(array $ownerIds): void
