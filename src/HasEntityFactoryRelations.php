@@ -64,6 +64,20 @@ trait HasEntityFactoryRelations
     }
 
     /**
+     * Returns a new instance with the given relations, e.g. with mapped related repositories.
+     * The instance stays unchanged. The relations to resolve must exist in the given relations.
+     *
+     * @param RelationsInterface $relations
+     * @return static
+     */
+    public function withRelations(RelationsInterface $relations): static
+    {
+        $new = clone $this;
+        $new->relations = $relations;
+        return $new;
+    }
+
+    /**
      * Returns a new instance resolving exactly the relations of the given names.
      * Without names, no relations are resolved.
      *
